@@ -13,11 +13,11 @@ llm = ["dep:llama-cpp-2"]
 transcription = ["dep:sherpa-onnx"]
 
 [dependencies]
+app-surface = { workspace = true, features = ["libsql"] }
 async-trait.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
@@ -42,3 +42,7 @@ llama-cpp-2 = { version = "0.1.161", optional = true, default-features = false, 
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
+
+[[example]]
+name = "prompt"
+required-features = ["llm"]

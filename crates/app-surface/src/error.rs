@@ -6,8 +6,10 @@ use serde::Serialize;
 /// Tauri IPC boundary as is.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A storage backend failure, as text so this crate needs no database
+    /// dependency. (`app-surface/libsql` adds `From<libsql::Error>`.)
     #[error("database error: {0}")]
-    Db(#[from] libsql::Error),
+    Db(String),
 
     #[error("entity not found: {0}")]
     NotFound(String),
@@ -59,6 +61,13 @@ pub enum Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(feature = "libsql")]
+impl From<libsql::Error> for Error {
+    fn from(e: libsql::Error) -> Self {
+        Error::Db(e.to_string())
+    }
+}
 
 impl Error {
     /// Stable, machine readable name of the variant.

@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+pub use app_surface::Manager;
+
 use crate::db::{DBManager, LocalDBManager};
 use crate::llm::{LLMManager, UnavailableLLM};
 use crate::transcription::{TranscriptionManager, UnavailableTranscriber};
@@ -14,16 +16,6 @@ use crate::Result;
 pub use crate::llm::LlmConfig;
 #[cfg(feature = "transcription")]
 pub use crate::transcription::TranscriberConfig;
-
-/// Entry point to every service.
-///
-/// Today's implementation is [`LocalManager`]; a client that forwards to a
-/// remote service can implement the same traits later.
-pub trait Manager: Send + Sync {
-    fn db(&self) -> Arc<dyn DBManager>;
-    fn llm(&self) -> Arc<dyn LLMManager>;
-    fn transcription(&self) -> Arc<dyn TranscriptionManager>;
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ManagerConfig {

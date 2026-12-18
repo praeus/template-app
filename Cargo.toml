@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/app-core", "src-tauri"]
+members = ["crates/app-surface", "crates/app-core", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +9,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 app-core = { path = "crates/app-core", default-features = false }
+app-surface = { path = "crates/app-surface" }
 async-trait = "0.1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }

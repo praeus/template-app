@@ -7,12 +7,15 @@ speech-to-text (sherpa-onnx + SenseVoice). Copy it to start a new app.
 ## Layout
 
 ```
-crates/app-core/      the services (no Tauri dependency)
-  src/manager.rs      Manager trait + LocalManager
-  src/db/             DBManager trait, LocalDBManager (libSQL), field paths
-  src/llm/            LLMManager trait, LocalLLMManager (llama.cpp)
-  src/transcription/  TranscriptionManager trait, LocalTranscriptionManager (sherpa-onnx)
-  src/models.rs       model download + ModelStatus
+crates/app-surface/   the service surface: Manager, DBManager, LLMManager,
+                      TranscriptionManager traits, their types and Error
+                      (no native deps; share this with UIs, clients, other crates)
+crates/app-core/      local implementations (no Tauri dependency); re-exports the surface
+  src/manager.rs      LocalManager + ManagerConfig
+  src/db/             LocalDBManager (libSQL), field paths
+  src/llm/            LocalLLMManager (llama.cpp)
+  src/transcription/  LocalTranscriptionManager (sherpa-onnx)
+  src/models.rs       model download
   tests/              db, llm, transcription and manager tests
 src-tauri/            the Tauri app: starts LocalManager, exposes it as commands
   gen/android/        generated Android project (`tauri android init`)
@@ -20,6 +23,13 @@ ui/                   placeholder frontend (static HTML)
 ```
 
 ## Services
+
+The traits live in `app-surface`, which depends only on serde, futures,
+async-trait, thiserror and hound, so code outside the core (a UI crate, a
+remote client, another service) can use them without pulling in libSQL,
+llama.cpp or onnxruntime. `app-core` implements them and re-exports the whole
+surface, so `app_core::DBManager` and `app_surface::DBManager` are the same
+trait.
 
 Everything is reached through `Manager`, whose sub-managers are trait objects:
 `db()` → `DBManager`, `llm()` → `LLMManager`, `transcription()` →

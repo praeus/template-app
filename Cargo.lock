@@ -74,6 +74,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app-core"
 version = "0.1.0"
 dependencies = [
+ "app-surface",
  "async-trait",
  "futures",
  "hound",
@@ -86,11 +87,23 @@ dependencies = [
  "serde_json",
  "sherpa-onnx",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "app-surface"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "hound",
+ "libsql",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

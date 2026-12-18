@@ -35,7 +35,7 @@ async fn db_with_people() -> LocalDBManager {
         ("p4", "Edsger Dijkstra", 72, "Nuenen"),
         ("p5", "Barbara Liskov", 85, "Boston"),
     ] {
-        db.create_with_id(
+        db.create(
             id,
             Some("person"),
             json!({"name": name, "age": age, "address": {"city": city}}),
@@ -120,14 +120,14 @@ async fn verify_rechecks_after_schema_change() {
 #[tokio::test]
 async fn create_and_get() {
     let db = db().await;
-    let e = db.create(None, json!({"title": "hello"})).await.unwrap();
-    assert_eq!(e.id.len(), 36, "uuid id");
+    let e = db.create_in(None, None, json!({"title": "hello"})).await.unwrap();
+    assert_eq!(e.name.as_str().len(), 36, "uuid id");
     assert_eq!(e.schema, None);
     assert!(e.created_at > 0 && e.created_at == e.updated_at);
 
-    assert_eq!(db.get(&e.id).await.unwrap(), Some(e.clone()));
+    assert_eq!(db.get(e.name.as_str()).await.unwrap(), Some(e.clone()));
     assert_eq!(
-        db.get_contents(&e.id).await.unwrap(),
+        db.get_contents(e.name.as_str()).await.unwrap(),
         Some(json!({"title": "hello"}))
     );
     assert_eq!(db.get("missing").await.unwrap(), None);
@@ -139,16 +139,16 @@ async fn create_validates_against_schema() {
     let db = db().await;
     db.put_schema("person", person_schema()).await.unwrap();
     let err = db
-        .create(Some("person"), json!({"age": 3}))
+        .create_in(None, Some("person"), json!({"age": 3}))
         .await
         .unwrap_err();
     assert!(matches!(err, Error::Validation(_)), "{err:?}");
     assert!(matches!(
-        db.create(Some("nope"), json!({})).await,
+        db.create_in(None, Some("nope"), json!({})).await,
         Err(Error::SchemaNotFound(_))
     ));
     let e = db
-        .create(Some("person"), json!({"name": "Ada"}))
+        .create_in(None, Some("person"), json!({"name": "Ada"}))
         .await
         .unwrap();
     assert_eq!(e.schema.as_deref(), Some("person"));
@@ -157,14 +157,14 @@ async fn create_validates_against_schema() {
 #[tokio::test]
 async fn create_with_id_rejects_duplicates() {
     let db = db().await;
-    db.create_with_id("a", None, json!(1)).await.unwrap();
+    db.create("a", None, json!(1)).await.unwrap();
     assert!(matches!(
-        db.create_with_id("a", None, json!(2)).await,
+        db.create("a", None, json!(2)).await,
         Err(Error::AlreadyExists(_))
     ));
     assert!(matches!(
-        db.create_with_id("", None, json!(2)).await,
-        Err(Error::InvalidArgument(_))
+        db.create("", None, json!(2)).await,
+        Err(Error::InvalidName(_))
     ));
 }
 
@@ -326,11 +326,11 @@ async fn list_paginates_in_id_order_by_default() {
     let db = db_with_people().await;
     let page = db.list(&ListQuery::new().page(0, 2)).await.unwrap();
     assert_eq!(page.total, 5);
-    assert_eq!(ids(&page.items, |e| &e.id), ["p1", "p2"]);
+    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["p1", "p2"]);
     assert!(page.has_more());
 
     let page = db.list(&ListQuery::new().page(4, 2)).await.unwrap();
-    assert_eq!(ids(&page.items, |e| &e.id), ["p5"]);
+    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["p5"]);
     assert!(!page.has_more());
 
     assert!(matches!(
@@ -347,11 +347,11 @@ async fn list_sorts_by_fields() {
         .sort(Sort::asc(SortKey::Field("name".into())));
     let page = db.list(&q).await.unwrap();
     // Two 85-year-olds, ordered by name.
-    assert_eq!(ids(&page.items, |e| &e.id), ["p5", "p3", "p4", "p2", "p1"]);
+    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["p5", "p3", "p4", "p2", "p1"]);
 
     let q = ListQuery::new().sort(Sort::asc(SortKey::Field("/address/city".into())));
     let page = db.list(&q).await.unwrap();
-    assert_eq!(ids(&page.items, |e| &e.id), ["p5", "p1", "p2", "p3", "p4"]);
+    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["p5", "p1", "p2", "p3", "p4"]);
 
     assert!(matches!(
         db.list(&ListQuery::new().sort(Sort::asc(SortKey::Rank))).await,
@@ -362,13 +362,13 @@ async fn list_sorts_by_fields() {
 #[tokio::test]
 async fn list_filters_by_field() {
     let db = db_with_people().await;
-    db.create_with_id("n1", None, json!({"text": "not a person"}))
+    db.create("n1", None, json!({"text": "not a person"}))
         .await
         .unwrap();
 
     let list = |q: ListQuery| {
         let db = &db;
-        async move { ids(&db.list(&q).await.unwrap().items, |e| &e.id) }
+        async move { ids(&db.list(&q).await.unwrap().items, |e| e.name.as_str()) }
     };
 
     assert_eq!(list(ListQuery::new().schema("person")).await.len(), 5);
@@ -429,13 +429,13 @@ async fn list_filters_by_field() {
 #[tokio::test]
 async fn list_filters_booleans() {
     let db = db().await;
-    db.create_with_id("a", None, json!({"done": true})).await.unwrap();
-    db.create_with_id("b", None, json!({"done": false})).await.unwrap();
+    db.create("a", None, json!({"done": true})).await.unwrap();
+    db.create("b", None, json!({"done": false})).await.unwrap();
     let page = db
         .list(&ListQuery::new().filter(FieldFilter::new("/done", FilterOp::Eq, true)))
         .await
         .unwrap();
-    assert_eq!(ids(&page.items, |e| &e.id), ["a"]);
+    assert_eq!(ids(&page.items, |e| e.name.as_str()), ["a"]);
 }
 
 // ----- search ----------------------------------------------------------------------
@@ -449,7 +449,7 @@ async fn db_with_notes() -> LocalDBManager {
         ("n3", "Travel", "Train to Zürich, then the café", false),
         ("n4", "Ideas", "a bread-themed app? Bread bread bread", true),
     ] {
-        db.create_with_id(
+        db.create(
             id,
             Some("note"),
             json!({"title": title, "body": body, "pinned": pinned, "meta": {"tags": [title.to_lowercase()]}}),
@@ -466,18 +466,18 @@ async fn search_finds_text_anywhere_in_the_document() {
     let page = db.search("bread", &ListQuery::new()).await.unwrap();
     assert_eq!(page.total, 3);
     // Ranked: the note that is mostly about bread comes first.
-    assert_eq!(page.items[0].entity.id, "n4");
+    assert_eq!(page.items[0].entity.name, "n4");
     assert!(page.items[0].snippet.contains("[bread]") || page.items[0].snippet.contains("[Bread]"));
 
     // Nested arrays are indexed too.
     let page = db.search("travel", &ListQuery::new()).await.unwrap();
-    assert_eq!(ids(&page.items, |h| &h.entity.id), ["n3"]);
+    assert_eq!(ids(&page.items, |h| h.entity.name.as_str()), ["n3"]);
 }
 
 #[tokio::test]
 async fn search_handles_prefixes_diacritics_and_punctuation() {
     let db = db_with_notes().await;
-    let hits = |page: app_core::Page<app_core::SearchHit>| ids(&page.items, |h| &h.entity.id);
+    let hits = |page: app_core::Page<app_core::SearchHit>| ids(&page.items, |h| h.entity.name.as_str());
     // Last word is a prefix (search as you type).
     assert_eq!(hits(db.search("yea", &ListQuery::new()).await.unwrap()), ["n2"]);
     // All words must match.
@@ -504,7 +504,7 @@ async fn search_combines_with_filters_sorting_and_paging() {
         .filter(FieldFilter::new("/pinned", FilterOp::Eq, true));
     let page = db.search("bread", &q).await.unwrap();
     assert_eq!(page.total, 2);
-    assert_eq!(ids(&page.items, |h| &h.entity.id), ["n4", "n2"]);
+    assert_eq!(ids(&page.items, |h| h.entity.name.as_str()), ["n4", "n2"]);
 
     let q = ListQuery::new()
         .sort(Sort::asc(SortKey::Field("/title".into())))
@@ -512,7 +512,7 @@ async fn search_combines_with_filters_sorting_and_paging() {
     let page = db.search("bread", &q).await.unwrap();
     assert_eq!(page.total, 3);
     // Groceries, Ideas, Recipe -> second is Ideas.
-    assert_eq!(ids(&page.items, |h| &h.entity.id), ["n4"]);
+    assert_eq!(ids(&page.items, |h| h.entity.name.as_str()), ["n4"]);
 }
 
 #[tokio::test]
@@ -524,7 +524,7 @@ async fn search_index_follows_updates_and_deletes() {
     let page = db.search("bread", &ListQuery::new()).await.unwrap();
     assert_eq!(page.total, 2);
     let page = db.search("pears", &ListQuery::new()).await.unwrap();
-    assert_eq!(ids(&page.items, |h| &h.entity.id), ["n1"]);
+    assert_eq!(ids(&page.items, |h| h.entity.name.as_str()), ["n1"]);
 
     db.delete("n1").await.unwrap();
     assert_eq!(db.search("pears", &ListQuery::new()).await.unwrap().total, 0);
@@ -544,7 +544,7 @@ async fn data_persists_across_reopen() {
     {
         let db = LocalDBManager::open(&path).await.unwrap();
         db.put_schema("person", person_schema()).await.unwrap();
-        db.create_with_id("p", Some("person"), json!({"name": "Ada"}))
+        db.create("p", Some("person"), json!({"name": "Ada"}))
             .await
             .unwrap();
     }
@@ -560,7 +560,7 @@ async fn data_persists_across_reopen() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_field_updates_are_not_lost() {
     let db = std::sync::Arc::new(db().await);
-    db.create_with_id("c", None, json!({})).await.unwrap();
+    db.create("c", None, json!({})).await.unwrap();
     let tasks: Vec<_> = (0..50)
         .map(|i| {
             let db = db.clone();
@@ -577,4 +577,134 @@ async fn concurrent_field_updates_are_not_lost() {
     }
     let contents = db.get_contents("c").await.unwrap().unwrap();
     assert_eq!(contents.as_object().unwrap().len(), 100);
+}
+
+// ----- names and namespaces ------------------------------------------------------------
+
+#[tokio::test]
+async fn entities_are_addressed_by_namespaced_name() {
+    let db = db().await;
+    let e = db
+        .create("acme::people::ada", None, json!({"name": "Ada"}))
+        .await
+        .unwrap();
+    assert_eq!(e.name, "acme::people::ada");
+    assert_eq!(e.name.name(), "ada");
+    assert_eq!(e.name.namespace(), Some("acme::people"));
+
+    // The same short name in another namespace is a different entity.
+    db.create("acme::robots::ada", None, json!({"name": "Ada bot"}))
+        .await
+        .unwrap();
+    db.create("ada", None, json!({"name": "root Ada"})).await.unwrap();
+
+    assert_eq!(
+        db.get_field("acme::people::ada", "/name").await.unwrap(),
+        Some(json!("Ada"))
+    );
+    db.set_field("acme::robots::ada", "/name", json!("Ada 2"))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_contents("acme::robots::ada").await.unwrap(),
+        Some(json!({"name": "Ada 2"}))
+    );
+    assert_eq!(
+        db.get_field("ada", "/name").await.unwrap(),
+        Some(json!("root Ada"))
+    );
+    assert!(!db.exists("acme::ada").await.unwrap());
+    assert!(db.delete("acme::people::ada").await.unwrap());
+    assert!(db.exists("acme::robots::ada").await.unwrap());
+}
+
+#[tokio::test]
+async fn malformed_names_are_rejected_everywhere() {
+    let db = db().await;
+    for bad in ["", "a::", "::a", "a:::b", "a b", "a:b"] {
+        assert!(
+            matches!(db.create(bad, None, json!({})).await, Err(Error::InvalidName(_))),
+            "create {bad:?}"
+        );
+        assert!(matches!(db.get(bad).await, Err(Error::InvalidName(_))), "get {bad:?}");
+        assert!(
+            matches!(db.set_contents(bad, json!({})).await, Err(Error::InvalidName(_))),
+            "set {bad:?}"
+        );
+        assert!(
+            matches!(
+                db.merge_upsert(bad, None, json!({})).await,
+                Err(Error::InvalidName(_))
+            ),
+            "upsert {bad:?}"
+        );
+        assert!(matches!(db.exists(bad).await, Err(Error::InvalidName(_))));
+    }
+    assert!(matches!(
+        db.create_in(Some("a::"), None, json!({})).await,
+        Err(Error::InvalidName(_))
+    ));
+}
+
+#[tokio::test]
+async fn create_in_generates_names_inside_the_namespace() {
+    let db = db().await;
+    let e = db.create_in(Some("inbox"), None, json!({})).await.unwrap();
+    assert_eq!(e.name.namespace(), Some("inbox"));
+    assert_eq!(e.name.name().len(), 36);
+    let root = db.create_in(None, None, json!({})).await.unwrap();
+    assert_eq!(root.name.namespace(), None);
+}
+
+#[tokio::test]
+async fn list_and_search_by_namespace() {
+    let db = db().await;
+    for name in [
+        "top",
+        "acme::a",
+        "acme::b",
+        "acme::people::ada",
+        "acme::people::alan",
+        "acme::people::staff::grace",
+        "acmeco::x", // shares a prefix with `acme` but is not inside it
+    ] {
+        db.create(name, None, json!({"text": format!("note {name}")}))
+            .await
+            .unwrap();
+    }
+    let names = |page: app_core::Page<app_core::Entity>| ids(&page.items, |e| e.name.as_str());
+
+    assert_eq!(
+        names(db.list(&ListQuery::new().namespace("acme")).await.unwrap()),
+        ["acme::a", "acme::b"]
+    );
+    assert_eq!(
+        names(db.list(&ListQuery::new().within("acme::people")).await.unwrap()),
+        ["acme::people::ada", "acme::people::alan", "acme::people::staff::grace"]
+    );
+    assert_eq!(
+        db.list(&ListQuery::new().within("acme")).await.unwrap().total,
+        5
+    );
+    assert_eq!(
+        names(db.list(&ListQuery::new().namespace("")).await.unwrap()),
+        ["top"]
+    );
+    assert_eq!(db.list(&ListQuery::new().within("")).await.unwrap().total, 7);
+    assert!(matches!(
+        db.list(&ListQuery::new().namespace("acme::")).await,
+        Err(Error::InvalidName(_))
+    ));
+
+    let hits = db
+        .search("note", &ListQuery::new().within("acme::people"))
+        .await
+        .unwrap();
+    assert_eq!(hits.total, 3);
+
+    let sorted = db
+        .list(&ListQuery::new().within("acme").sort(Sort::desc(SortKey::Name)))
+        .await
+        .unwrap();
+    assert_eq!(sorted.items[0].name, "acme::people::staff::grace");
 }

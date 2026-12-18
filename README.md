@@ -39,17 +39,22 @@ client for a remote service can replace a local one later.
 
 ### DBManager
 
-Two tables: `schema` (named JSON Schemas) and `entity` (`id`, optional
+Two tables: `schema` (named JSON Schemas) and `entity` (`name`, optional
 `schema`, JSON `contents`, timestamps). An entity with a schema is validated on
 every write, and a write that fails validation changes nothing.
+
+Entities are keyed by name, written `namespace::name` with any depth of
+nesting (`acme::people::ada`); a name without `::` is in the root namespace.
+Segments must be non-empty and may not contain `:`, whitespace or control
+characters. `EntityName` parses one and gives its `name()` and `namespace()`.
 
 | | |
 |---|---|
 | Schemas | `put_schema`, `get_schema`, `delete_schema`, `list_schemas`, `validate`, `verify` (re-check a stored entity) |
-| Contents | `create`, `create_with_id`, `get`, `get_contents`, `set_contents`, `exists`, `delete` |
+| Contents | `create` (by name), `create_in` (generated name in a namespace), `get`, `get_contents`, `set_contents`, `exists`, `delete` |
 | Fields | `get_field`, `set_field` (creates missing objects; `-` appends to arrays), `remove_field` |
 | Upsert | `merge_upsert`: create, or apply a JSON Merge Patch (RFC 7396) |
-| Queries | `list` and `search`, both with `ListQuery`: schema, field filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `starts_with`, `exists`), multi-key sort, offset/limit paging with a total count |
+| Queries | `list` and `search`, both with `ListQuery`: namespace (exact, or `within` for nested ones too), schema, field filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `contains`, `starts_with`, `exists`), multi-key sort, offset/limit paging with a total count |
 
 Field paths are JSON Pointers (`/address/city`, `/tags/0`) or the dotted
 shorthand (`address.city`). `search` uses an FTS5 index over every string in
@@ -91,7 +96,7 @@ sample rate), `transcribe_wav`. Errors are `{kind, message, details}`.
 
 ```js
 const { invoke, Channel } = window.__TAURI__.core;
-await invoke("entity_merge_upsert", { id: "n1", patch: { title: "Hi" } });
+await invoke("entity_merge_upsert", { name: "notes::n1", patch: { title: "Hi" } });
 const page = await invoke("entity_search", { text: "hi", query: { limit: 20 } });
 const onEvent = new Channel();
 onEvent.onmessage = (m) => m.event === "token" && console.log(m.data);

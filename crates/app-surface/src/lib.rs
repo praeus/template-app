@@ -3,8 +3,9 @@
 //! Everything is reached through the [`Manager`] trait, which hands out three
 //! sub-managers:
 //!
-//! * [`DBManager`]: JSON entities validated against JSON Schemas, with
-//!   paginated listing and full-text search.
+//! * [`DBManager`]: JSON entities, keyed by namespaced [`EntityName`]s and
+//!   validated against JSON Schemas, with paginated listing and full-text
+//!   search.
 //! * [`LLMManager`]: prompt a language model, whole or streamed.
 //! * [`TranscriptionManager`]: speech to text.
 //!
@@ -17,6 +18,7 @@ pub mod db;
 pub mod error;
 pub mod llm;
 pub mod manager;
+pub mod name;
 pub mod status;
 pub mod transcription;
 
@@ -27,5 +29,6 @@ pub use db::{
 pub use error::{Error, Result};
 pub use llm::{GenerateOptions, LLMManager, TokenStream, UnavailableLLM};
 pub use manager::Manager;
+pub use name::EntityName;
 pub use status::ModelStatus;
 pub use transcription::{AudioClip, Transcript, TranscriptionManager, UnavailableTranscriber};

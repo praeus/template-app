@@ -10,6 +10,7 @@ use app_core::{
 };
 use serde_json::json;
 
+#[cfg_attr(not(any(feature = "llm", feature = "transcription")), allow(unused_mut))]
 fn without_models(data_dir: &std::path::Path) -> ManagerConfig {
     let mut config = ManagerConfig::new(data_dir);
     #[cfg(feature = "llm")]
@@ -35,11 +36,11 @@ async fn database_works_through_the_manager() {
         .await
         .unwrap();
     let todo = db
-        .create(Some("todo"), json!({"title": "write tests", "done": false}))
+        .create_in(None, Some("todo"), json!({"title": "write tests", "done": false}))
         .await
         .unwrap();
-    db.set_field(&todo.id, "/done", json!(true)).await.unwrap();
-    assert!(db.exists(&todo.id).await.unwrap());
+    db.set_field(todo.name.as_str(), "/done", json!(true)).await.unwrap();
+    assert!(db.exists(todo.name.as_str()).await.unwrap());
     let hits = db.search("tests", &ListQuery::new()).await.unwrap();
     assert_eq!(hits.items[0].entity.contents["done"], json!(true));
 }
@@ -132,7 +133,7 @@ fn all_services_start_and_answer() {
 
         // Store the LLM's answer and find it again.
         let db = manager.db();
-        db.create_with_id("answer", None, json!({"text": answer}))
+        db.create("answer", None, json!({"text": answer}))
             .await
             .unwrap();
         assert_eq!(db.search("yes", &ListQuery::new()).await.unwrap().total, 1);

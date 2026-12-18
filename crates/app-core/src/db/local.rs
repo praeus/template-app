@@ -14,7 +14,8 @@ use super::{
     path, DBManager, Entity, FilterOp, ListQuery, Page, SearchHit, SortDirection, SortKey,
     MAX_PAGE_SIZE,
 };
-use crate::{Error, Result};
+use crate::name::validate_namespace;
+use crate::{EntityName, Error, Result};
 
 const MIGRATION: &str = r#"
 CREATE TABLE IF NOT EXISTS schema (
@@ -24,14 +25,18 @@ CREATE TABLE IF NOT EXISTS schema (
     updated_at INTEGER NOT NULL
 );
 
+-- `name` is the full `outer::inner::name`; `namespace` is the part before
+-- the last `::` ('' at the root), kept for namespace queries.
 CREATE TABLE IF NOT EXISTS entity (
-    id         TEXT PRIMARY KEY NOT NULL,
+    name       TEXT PRIMARY KEY NOT NULL,
+    namespace  TEXT NOT NULL,
     schema     TEXT REFERENCES schema(name) ON UPDATE CASCADE ON DELETE RESTRICT,
     contents   TEXT NOT NULL CHECK (json_valid(contents)),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS entity_schema_idx ON entity(schema);
+CREATE INDEX IF NOT EXISTS entity_namespace_idx ON entity(namespace);
 
 -- Full-text index over every string value in an entity's document, kept in
 -- step with `entity` by the triggers below. Its rowid is the entity's rowid.
@@ -58,7 +63,7 @@ CREATE TRIGGER IF NOT EXISTS entity_fts_delete AFTER DELETE ON entity BEGIN
 END;
 "#;
 
-const ENTITY_COLUMNS: &str = "e.id, e.schema, e.contents, e.created_at, e.updated_at";
+const ENTITY_COLUMNS: &str = "e.name, e.schema, e.contents, e.created_at, e.updated_at";
 
 /// Local libSQL-backed [`DBManager`].
 ///
@@ -137,7 +142,7 @@ impl LocalDBManager {
     async fn insert(
         &self,
         conn: &Connection,
-        id: &str,
+        name: &EntityName,
         schema: Option<&str>,
         contents: Value,
     ) -> Result<Entity> {
@@ -146,21 +151,27 @@ impl LocalDBManager {
         let text = serde_json::to_string(&contents)?;
         let result = conn
             .execute(
-                "INSERT INTO entity (id, schema, contents, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![id, schema, text, now],
+                "INSERT INTO entity (name, namespace, schema, contents, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![
+                    name.as_str(),
+                    name.namespace().unwrap_or(""),
+                    schema,
+                    text,
+                    now
+                ],
             )
             .await;
         match result {
             Ok(_) => Ok(Entity {
-                id: id.to_owned(),
+                name: name.clone(),
                 schema: schema.map(str::to_owned),
                 contents,
                 created_at: now,
                 updated_at: now,
             }),
             Err(e) if is_constraint(&e, "UNIQUE") || is_constraint(&e, "PRIMARY KEY") => {
-                Err(Error::AlreadyExists(id.to_owned()))
+                Err(Error::AlreadyExists(name.to_string()))
             }
             Err(e) if is_constraint(&e, "FOREIGN KEY") => {
                 Err(Error::SchemaNotFound(schema.unwrap_or_default().to_owned()))
@@ -177,9 +188,9 @@ impl LocalDBManager {
         entity.updated_at = now_ms().max(entity.updated_at);
         let changed = conn
             .execute(
-                "UPDATE entity SET schema = ?2, contents = ?3, updated_at = ?4 WHERE id = ?1",
+                "UPDATE entity SET schema = ?2, contents = ?3, updated_at = ?4 WHERE name = ?1",
                 params![
-                    entity.id.as_str(),
+                    entity.name.as_str(),
                     entity.schema.as_deref(),
                     serde_json::to_string(&entity.contents)?,
                     entity.updated_at
@@ -187,23 +198,24 @@ impl LocalDBManager {
             )
             .await?;
         if changed == 0 {
-            return Err(Error::NotFound(entity.id));
+            return Err(Error::NotFound(entity.name.to_string()));
         }
         Ok(entity)
     }
 
     /// Run a read-modify-write on one entity inside an immediate transaction.
-    async fn modify<F>(&self, id: &str, f: F) -> Result<Entity>
+    async fn modify<F>(&self, name: &str, f: F) -> Result<Entity>
     where
         F: FnOnce(&mut Entity) -> Result<bool> + Send,
     {
+        EntityName::parse(name)?;
         let conn = self.conn.lock().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let mut entity = fetch(&tx, id)
+        let mut entity = fetch(&tx, name)
             .await?
-            .ok_or_else(|| Error::NotFound(id.to_owned()))?;
+            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
         let entity = if f(&mut entity)? {
             self.update(&tx, entity).await?
         } else {
@@ -274,83 +286,82 @@ impl DBManager for LocalDBManager {
         self.check(&conn, Some(schema), contents).await
     }
 
-    async fn verify(&self, id: &str) -> Result<()> {
+    async fn verify(&self, name: &str) -> Result<()> {
+        EntityName::parse(name)?;
         let conn = self.conn.lock().await;
-        let entity = fetch(&conn, id)
+        let entity = fetch(&conn, name)
             .await?
-            .ok_or_else(|| Error::NotFound(id.to_owned()))?;
+            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
         self.check(&conn, entity.schema.as_deref(), &entity.contents)
             .await
     }
 
-    async fn create(&self, schema: Option<&str>, contents: Value) -> Result<Entity> {
-        let id = uuid::Uuid::new_v4().to_string();
-        self.create_with_id(&id, schema, contents).await
+    async fn create(&self, name: &str, schema: Option<&str>, contents: Value) -> Result<Entity> {
+        let name = EntityName::parse(name)?;
+        let conn = self.conn.lock().await;
+        self.insert(&conn, &name, schema, contents).await
     }
 
-    async fn create_with_id(
+    async fn create_in(
         &self,
-        id: &str,
+        namespace: Option<&str>,
         schema: Option<&str>,
         contents: Value,
     ) -> Result<Entity> {
-        if id.is_empty() {
-            return Err(Error::InvalidArgument("entity id is empty".into()));
-        }
+        let name = EntityName::new(namespace, &uuid::Uuid::new_v4().to_string())?;
         let conn = self.conn.lock().await;
-        self.insert(&conn, id, schema, contents).await
+        self.insert(&conn, &name, schema, contents).await
     }
 
-    async fn get(&self, id: &str) -> Result<Option<Entity>> {
+    async fn get(&self, name: &str) -> Result<Option<Entity>> {
+        EntityName::parse(name)?;
         let conn = self.conn.lock().await;
-        fetch(&conn, id).await
+        fetch(&conn, name).await
     }
 
-    async fn get_contents(&self, id: &str) -> Result<Option<Value>> {
-        Ok(self.get(id).await?.map(|e| e.contents))
+    async fn get_contents(&self, name: &str) -> Result<Option<Value>> {
+        Ok(self.get(name).await?.map(|e| e.contents))
     }
 
-    async fn set_contents(&self, id: &str, contents: Value) -> Result<Entity> {
-        self.modify(id, |entity| {
+    async fn set_contents(&self, name: &str, contents: Value) -> Result<Entity> {
+        self.modify(name, |entity| {
             entity.contents = contents;
             Ok(true)
         })
         .await
     }
 
-    async fn get_field(&self, id: &str, field: &str) -> Result<Option<Value>> {
+    async fn get_field(&self, name: &str, field: &str) -> Result<Option<Value>> {
         let segments = path::parse(field)?;
         let entity = self
-            .get(id)
+            .get(name)
             .await?
-            .ok_or_else(|| Error::NotFound(id.to_owned()))?;
+            .ok_or_else(|| Error::NotFound(name.to_owned()))?;
         Ok(path::get(&entity.contents, &segments).cloned())
     }
 
-    async fn set_field(&self, id: &str, field: &str, value: Value) -> Result<Entity> {
+    async fn set_field(&self, name: &str, field: &str, value: Value) -> Result<Entity> {
         let segments = path::parse(field)?;
-        self.modify(id, |entity| {
+        self.modify(name, |entity| {
             path::set(&mut entity.contents, &segments, value, field)?;
             Ok(true)
         })
         .await
     }
 
-    async fn remove_field(&self, id: &str, field: &str) -> Result<Entity> {
+    async fn remove_field(&self, name: &str, field: &str) -> Result<Entity> {
         let segments = path::parse(field)?;
-        self.modify(id, |entity| path::remove(&mut entity.contents, &segments, field))
+        self.modify(name, |entity| path::remove(&mut entity.contents, &segments, field))
             .await
     }
 
-    async fn merge_upsert(&self, id: &str, schema: Option<&str>, patch: Value) -> Result<Entity> {
-        if id.is_empty() {
-            return Err(Error::InvalidArgument("entity id is empty".into()));
-        }
+    async fn merge_upsert(&self, name: &str, schema: Option<&str>, patch: Value) -> Result<Entity> {
+        let name = EntityName::parse(name)?;
         let conn = self.conn.lock().await;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let entity = match fetch(&tx, id).await? {
+        let entity = match fetch(&tx, name.as_str()).await? {
             Some(mut entity) => {
                 json_patch::merge(&mut entity.contents, &patch);
                 if let Some(schema) = schema {
@@ -362,24 +373,26 @@ impl DBManager for LocalDBManager {
                 // Merging into an empty document drops the patch's nulls.
                 let mut contents = Value::Null;
                 json_patch::merge(&mut contents, &patch);
-                self.insert(&tx, id, schema, contents).await?
+                self.insert(&tx, &name, schema, contents).await?
             }
         };
         tx.commit().await?;
         Ok(entity)
     }
 
-    async fn exists(&self, id: &str) -> Result<bool> {
+    async fn exists(&self, name: &str) -> Result<bool> {
+        EntityName::parse(name)?;
         let conn = self.conn.lock().await;
         let mut rows = conn
-            .query("SELECT 1 FROM entity WHERE id = ?1", [id])
+            .query("SELECT 1 FROM entity WHERE name = ?1", [name])
             .await?;
         Ok(rows.next().await?.is_some())
     }
 
-    async fn delete(&self, id: &str) -> Result<bool> {
+    async fn delete(&self, name: &str) -> Result<bool> {
+        EntityName::parse(name)?;
         let conn = self.conn.lock().await;
-        Ok(conn.execute("DELETE FROM entity WHERE id = ?1", [id]).await? > 0)
+        Ok(conn.execute("DELETE FROM entity WHERE name = ?1", [name]).await? > 0)
     }
 
     async fn list(&self, query: &ListQuery) -> Result<Page<Entity>> {
@@ -483,6 +496,20 @@ impl Sql {
     }
 
     fn where_clause(&mut self, query: &ListQuery) -> Result<()> {
+        if let Some(namespace) = &query.namespace {
+            validate_namespace(namespace)?;
+            if query.nested && namespace.is_empty() {
+                // Everything is within the root namespace.
+            } else if query.nested {
+                self.and("(e.namespace = ? OR e.namespace LIKE ? ESCAPE '\\')");
+                self.params.push(SqlValue::Text(namespace.clone()));
+                self.params
+                    .push(SqlValue::Text(format!("{}::%", like_escape(namespace))));
+            } else {
+                self.and("e.namespace = ?");
+                self.params.push(SqlValue::Text(namespace.clone()));
+            }
+        }
         if let Some(schema) = &query.schema {
             self.and("e.schema = ?");
             self.params.push(SqlValue::Text(schema.clone()));
@@ -553,7 +580,7 @@ impl Sql {
                 SortDirection::Desc => "DESC",
             };
             let expr = match &sort.key {
-                SortKey::Id => "e.id".to_owned(),
+                SortKey::Name => "e.name".to_owned(),
                 SortKey::CreatedAt => "e.created_at".to_owned(),
                 SortKey::UpdatedAt => "e.updated_at".to_owned(),
                 SortKey::Rank if search => "rank".to_owned(),
@@ -572,7 +599,7 @@ impl Sql {
         if search && query.sort.is_empty() {
             terms.push("rank ASC".to_owned());
         }
-        terms.push("e.id ASC".to_owned());
+        terms.push("e.name ASC".to_owned());
         Ok(terms.join(", "))
     }
 }
@@ -632,11 +659,11 @@ async fn count(conn: &Connection, sql: &str, params: Vec<SqlValue>) -> Result<u6
     Ok(row.get::<i64>(0)? as u64)
 }
 
-async fn fetch(conn: &Connection, id: &str) -> Result<Option<Entity>> {
+async fn fetch(conn: &Connection, name: &str) -> Result<Option<Entity>> {
     let mut rows = conn
         .query(
-            &format!("SELECT {ENTITY_COLUMNS} FROM entity e WHERE e.id = ?1"),
-            [id],
+            &format!("SELECT {ENTITY_COLUMNS} FROM entity e WHERE e.name = ?1"),
+            [name],
         )
         .await?;
     match rows.next().await? {
@@ -657,7 +684,7 @@ async fn load_schema(conn: &Connection, name: &str) -> Result<Option<Value>> {
 
 fn entity_from_row(row: &Row) -> Result<Entity> {
     Ok(Entity {
-        id: row.get(0)?,
+        name: EntityName::parse(&row.get::<String>(0)?)?,
         schema: row.get(1)?,
         contents: serde_json::from_str(&row.get::<String>(2)?)?,
         created_at: row.get(3)?,

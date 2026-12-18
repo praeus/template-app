@@ -1,7 +1,7 @@
 //! Tauri commands: a thin layer over the [`app_core::Manager`] traits.
 //!
 //! Arguments arrive camelCased from JavaScript (`invoke("entity_get_field",
-//! { id, path })`); errors are `{ kind, message, details }` objects.
+//! { name, path })`); errors are `{ kind, message, details }` objects.
 
 use app_core::{
     AudioClip, Entity, GenerateOptions, ListQuery, ModelStatus, Page, SearchHit, Transcript,
@@ -40,82 +40,87 @@ pub async fn schema_list(state: State<'_, AppState>) -> Result<Vec<String>> {
 
 // ----- entities ----------------------------------------------------------
 
-/// Create an entity; with no `id`, one is generated.
+/// Create an entity named `name` (`outer::inner::name`). With no `name`, one
+/// is generated inside `namespace` (the root if that is missing too).
 #[tauri::command]
 pub async fn entity_create(
     state: State<'_, AppState>,
-    id: Option<String>,
+    name: Option<String>,
+    namespace: Option<String>,
     schema: Option<String>,
     contents: Value,
 ) -> Result<Entity> {
     let db = state.0.db();
-    match id {
-        Some(id) => db.create_with_id(&id, schema.as_deref(), contents).await,
-        None => db.create(schema.as_deref(), contents).await,
+    match name {
+        Some(name) => db.create(&name, schema.as_deref(), contents).await,
+        None => {
+            db.create_in(namespace.as_deref(), schema.as_deref(), contents)
+                .await
+        }
     }
 }
 
 #[tauri::command]
-pub async fn entity_get(state: State<'_, AppState>, id: String) -> Result<Option<Entity>> {
-    state.0.db().get(&id).await
+pub async fn entity_get(state: State<'_, AppState>, name: String) -> Result<Option<Entity>> {
+    state.0.db().get(&name).await
 }
 
 #[tauri::command]
-pub async fn entity_set(state: State<'_, AppState>, id: String, contents: Value) -> Result<Entity> {
-    state.0.db().set_contents(&id, contents).await
+pub async fn entity_set(state: State<'_, AppState>, name: String, contents: Value) -> Result<Entity> {
+    state.0.db().set_contents(&name, contents).await
 }
 
 #[tauri::command]
 pub async fn entity_get_field(
     state: State<'_, AppState>,
-    id: String,
+    name: String,
     path: String,
 ) -> Result<Option<Value>> {
-    state.0.db().get_field(&id, &path).await
+    state.0.db().get_field(&name, &path).await
 }
 
 #[tauri::command]
 pub async fn entity_set_field(
     state: State<'_, AppState>,
-    id: String,
+    name: String,
     path: String,
     value: Value,
 ) -> Result<Entity> {
-    state.0.db().set_field(&id, &path, value).await
+    state.0.db().set_field(&name, &path, value).await
 }
 
 #[tauri::command]
 pub async fn entity_remove_field(
     state: State<'_, AppState>,
-    id: String,
+    name: String,
     path: String,
 ) -> Result<Entity> {
-    state.0.db().remove_field(&id, &path).await
+    state.0.db().remove_field(&name, &path).await
 }
 
 #[tauri::command]
 pub async fn entity_merge_upsert(
     state: State<'_, AppState>,
-    id: String,
+    name: String,
     schema: Option<String>,
     patch: Value,
 ) -> Result<Entity> {
-    state.0.db().merge_upsert(&id, schema.as_deref(), patch).await
+    state.0.db().merge_upsert(&name, schema.as_deref(), patch).await
 }
 
 #[tauri::command]
-pub async fn entity_exists(state: State<'_, AppState>, id: String) -> Result<bool> {
-    state.0.db().exists(&id).await
+pub async fn entity_exists(state: State<'_, AppState>, name: String) -> Result<bool> {
+    state.0.db().exists(&name).await
 }
 
 #[tauri::command]
-pub async fn entity_delete(state: State<'_, AppState>, id: String) -> Result<bool> {
-    state.0.db().delete(&id).await
+pub async fn entity_delete(state: State<'_, AppState>, name: String) -> Result<bool> {
+    state.0.db().delete(&name).await
 }
 
 #[tauri::command]
-pub async fn entity_verify(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.0.db().verify(&id).await
+pub async fn entity_verify(state: State<'_, AppState>, name: String) -> Result<()> {
+    state.0.db().verify(&name).await
 }
 
 #[tauri::command]

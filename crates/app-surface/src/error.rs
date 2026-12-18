@@ -27,6 +27,9 @@ pub enum Error {
     #[error("schema validation failed: {}", .0.join("; "))]
     Validation(Vec<String>),
 
+    #[error("invalid entity name: {0}")]
+    InvalidName(String),
+
     #[error("invalid field path: {0}")]
     InvalidPath(String),
 
@@ -79,6 +82,7 @@ impl Error {
             Error::SchemaNotFound(_) => "schema_not_found",
             Error::InvalidSchema(_) => "invalid_schema",
             Error::Validation(_) => "validation",
+            Error::InvalidName(_) => "invalid_name",
             Error::InvalidPath(_) => "invalid_path",
             Error::InvalidArgument(_) => "invalid_argument",
             Error::Json(_) => "json",
